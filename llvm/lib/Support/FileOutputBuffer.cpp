@@ -180,6 +180,13 @@ FileOutputBuffer::create(StringRef Path, size_t Size, unsigned Flags) {
   // use rename (e.g. we don't want to replace /dev/null with a regular
   // file.) If that's the case, we create an in-memory buffer, open the
   // destination file and write to it on commit().
+
+  #if defined(__wasm__)
+  // The wasm mmap patch cannot flush writes back to disk, so a mapped output
+  // buffer would produce an empty file. Use the buffered-write path instead.
+  return createInMemoryBuffer(Path, Size, Mode);
+  #endif
+
   switch (Stat.type()) {
   case fs::file_type::directory_file:
     return errorCodeToError(errc::is_a_directory);

@@ -30,8 +30,60 @@
 #include <sys/mman.h>
 #endif
 
+#if defined(__wasm__)
+// wasm has no file mapping: emulate a private read of the file into a buffer.
+// Writes are NOT flushed back to disk.
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define MAP_SHARED 0
+#define MAP_PRIVATE 0
+#define MAP_FAILED ((void *)-1)
+#define MS_SYNC 0
+static inline void *llvm_wasm_mmap(void *, size_t Len, int, int, int FD,
+                                   off_t Offset) {
+  void *P = ::malloc(Len);
+  if (!P)
+    return MAP_FAILED;
+  size_t Done = 0;
+  while (Done < Len) {
+    ssize_t R = ::pread(FD, static_cast<char *>(P) + Done, Len - Done,
+                        Offset + Done);
+    if (R < 0) {
+      ::free(P);
+      return MAP_FAILED;
+    }
+    if (R == 0) { // short file: zero-fill the remainder
+      ::memset(static_cast<char *>(P) + Done, 0, Len - Done);
+      break;
+    }
+    Done += static_cast<size_t>(R);
+  }
+  return P;
+}
+static inline int llvm_wasm_munmap(void *Addr, size_t) {
+  ::free(Addr);
+  return 0;
+}
+static inline int llvm_wasm_msync(void *, size_t, int) { return 0; }
+#define MADV_DONTNEED 0
+#define MADV_WILLNEED 0
+#define MADV_RANDOM 0
+static inline int llvm_wasm_madvise(void *, size_t, int) { return 0; }
+static inline int llvm_wasm_fchown(int, unsigned, unsigned) { return 0; }
+#define mmap llvm_wasm_mmap
+#define munmap llvm_wasm_munmap
+#define msync llvm_wasm_msync
+#define madvise llvm_wasm_madvise
+#define fchown llvm_wasm_fchown
+#endif
+
 #include <dirent.h>
+#if !defined(__wasm__)
 #include <pwd.h>
+#endif
 
 #ifdef __APPLE__
 #include <copyfile.h>
@@ -326,7 +378,7 @@ std::string getMainExecutable(const char *argv0, void *MainAddr) {
       return std::string(real_path);
     break; // Found entry, but realpath failed.
   }
-#elif defined(HAVE_DLOPEN)
+#elif defined(HAVE_DLOPEN) && !defined(__wasm__)
   // Use dladdr to get executable path if available.
   Dl_info DLInfo;
   int err = dladdr(MainAddr, &DLInfo);
@@ -338,6 +390,9 @@ std::string getMainExecutable(const char *argv0, void *MainAddr) {
   char link_path[PATH_MAX];
   if (realpath(DLInfo.dli_fname, link_path))
     return link_path;
+#elif defined(__wasm__)
+  // No dladdr and no /proc on wasm; argv0 is the best available answer.
+  return argv0 ? std::string(argv0) : std::string();
 #else
 #error GetMainExecutable is not implemented on this host yet.
 #endif
@@ -569,6 +624,8 @@ static bool is_local_impl(struct STATVFS &Vfs) {
   // The file system can have an arbitrary structure on z/OS; must go with the
   // conservative answer.
   return false;
+#elif defined(__wasm__)
+  return true;
 #else
   return !!(STATVFS_F_FLAG(Vfs) & MNT_LOCAL);
 #endif
@@ -704,6 +761,10 @@ static void expandTildeExpr(SmallVectorImpl<char> &Path) {
 
   // This is a string of the form ~username/, look up this user's entry in the
   // password database.
+#if defined(__wasm__)
+  // wasi has no password database; leave ~username unexpanded.
+  return;
+#else
   std::unique_ptr<char[]> Buf;
   long BufSize = sysconf(_SC_GETPW_R_SIZE_MAX);
   if (BufSize <= 0)
@@ -723,6 +784,7 @@ static void expandTildeExpr(SmallVectorImpl<char> &Path) {
   Path.clear();
   Path.append(Entry->pw_dir, Entry->pw_dir + strlen(Entry->pw_dir));
   llvm::sys::path::append(Path, Storage);
+#endif
 }
 
 void expand_tilde(const Twine &path, SmallVectorImpl<char> &dest) {
@@ -805,9 +867,13 @@ std::error_code status(int FD, file_status &Result) {
 unsigned getUmask() {
   // Chose arbitary new mask and reset the umask to the old mask.
   // umask(2) never fails so ignore the return of the second call.
+#if defined(__wasm__)
+  return 0022;
+#else
   unsigned Mask = ::umask(0);
   (void)::umask(Mask);
   return Mask;
+#endif
 }
 
 std::error_code setPermissions(const Twine &Path, perms Permissions) {
@@ -1493,6 +1559,7 @@ namespace path {
 bool home_directory(SmallVectorImpl<char> &result) {
   std::unique_ptr<char[]> Buf;
   char *RequestedDir = getenv("HOME");
+#if !defined(__wasm__)
   if (!RequestedDir) {
     long BufSize = sysconf(_SC_GETPW_R_SIZE_MAX);
     if (BufSize <= 0)
@@ -1504,6 +1571,7 @@ bool home_directory(SmallVectorImpl<char> &result) {
     if (pw && pw->pw_dir)
       RequestedDir = pw->pw_dir;
   }
+#endif
   if (!RequestedDir)
     return false;
 

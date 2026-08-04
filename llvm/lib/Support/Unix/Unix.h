@@ -29,7 +29,10 @@
 #include <cstring>
 #include <string>
 #include <sys/types.h>
-#include <sys/wait.h>
+
+#if !defined(__wasm__)
+  #include <sys/wait.h>
+#endif
 
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>

@@ -19,9 +19,13 @@
 #include <optional>
 #include <fcntl.h>
 #include <sys/time.h>
+#if !defined(__wasm__)
 #include <sys/resource.h>
+#endif
 #include <sys/stat.h>
+#if !defined(__wasm__)
 #include <signal.h>
+#endif
 #if defined(HAVE_MALLINFO) || defined(HAVE_MALLINFO2)
 #include <malloc.h>
 #endif
@@ -136,6 +140,9 @@ void Process::GetTimeUsage(TimePoint<> &elapsed,
 // their operation. To prevent the disk from filling up, this function does
 // what's necessary to prevent their generation.
 void Process::PreventCoreFiles() {
+#if defined(__wasm__)
+  // wasm cannot produce core files; nothing to disable.
+#else
   struct rlimit rlim;
   getrlimit(RLIMIT_CORE, &rlim);
 #ifdef __linux__
@@ -187,6 +194,7 @@ void Process::PreventCoreFiles() {
   signal(SIGBUS, _exit);
 #endif
 
+#endif // !__wasm__
   coreFilesPrevented = true;
 }
 
@@ -252,6 +260,12 @@ std::error_code Process::FixupStandardFileDescriptors() {
 }
 
 std::error_code Process::SafelyCloseFileDescriptor(int FD) {
+#if defined(__wasm__)
+  // No signals on wasm, so no mask dance is required.
+  if (::close(FD) < 0)
+    return errnoAsErrorCode();
+  return std::error_code();
+#else
   // Create a signal set filled with *all* signals.
   sigset_t FullSet, SavedSet;
   if (sigfillset(&FullSet) < 0 || sigfillset(&SavedSet) < 0)
@@ -284,6 +298,7 @@ std::error_code Process::SafelyCloseFileDescriptor(int FD) {
   if (ErrnoFromClose)
     return std::error_code(ErrnoFromClose, std::generic_category());
   return std::error_code(EC, std::generic_category());
+#endif // !__wasm__
 }
 
 bool Process::StandardInIsUserInput() {
@@ -320,7 +335,7 @@ static unsigned getColumns(int FileID) {
   // instead if it isn't available.
   unsigned Columns = 0;
 
-#if defined(HAVE_SYS_IOCTL_H) && !defined(__sun__)
+#if defined(HAVE_SYS_IOCTL_H) && !defined(__sun__) && !defined(__wasm__)
   struct winsize ws;
   if (ioctl(FileID, TIOCGWINSZ, &ws) == 0)
     Columns = ws.ws_col;

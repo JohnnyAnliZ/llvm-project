@@ -11,6 +11,10 @@
 //
 //===----------------------------------------------------------------------===//
 
+//if we are targeting wasm, it's not supported and not used, so just move it 
+#if !defined(__wasm__)
+
+
 #include "llvm/Support/raw_socket_stream.h"
 #include "llvm/Config/config.h"
 #include "llvm/Support/Error.h"
@@ -370,3 +374,5 @@ ssize_t raw_socket_stream::read(char *Ptr, size_t Size,
   }
   return raw_fd_stream::read(Ptr, Size);
 }
+
+#endif

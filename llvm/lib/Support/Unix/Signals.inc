@@ -50,7 +50,9 @@
 #ifdef HAVE_BACKTRACE
 #include BACKTRACE_HEADER // For backtrace().
 #endif
+#if !defined(__wasm__)
 #include <signal.h>
+#endif
 #include <sys/stat.h>
 #include <dlfcn.h>
 #if HAVE_MACH_MACH_H

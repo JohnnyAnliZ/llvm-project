@@ -22,6 +22,35 @@
 #include <sys/mman.h>
 #endif
 
+#if defined(__wasm__)
+//wasm has a single flat linear memory, there's no page protection nor file mapping
+//So use calloc and proctecion is replaced with no-op
+#include <cstdlib>
+#define PROT_NONE 0
+#define PROT_READ 1
+#define PROT_WRITE 2
+#define PROT_EXEC 4
+#define MAP_PRIVATE 0
+#define MAP_ANON 0
+#define MAP_FAILED ((void *)-1)
+static inline void *llvm_wasm_mmap(void *, size_t Len, int, int, int FD, off_t){
+  if(FD != -1){
+    return MAP_FAILED;//file-backed mapping is not supported
+  }
+  void *P = ::calloc(1,Len);
+  return P ? P : MAP_FAILED;
+}
+static inline int llvm_wasm_munmap(void *Addr, size_t){
+  ::free(Addr);
+  return 0;
+}
+static inline int llvm_wasm_mprotect(void *, size_t, int){ return 0; }
+#define mmap llvm_wasm_mmap
+#define munmap llvm_wasm_munmap
+#define mprotect llvm_wasm_mprotect
+#endif
+
+
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif

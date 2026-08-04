@@ -15,6 +15,14 @@
 #include <cassert>
 #include <mutex>
 #include <setjmp.h>
+#if defined(__wasm__)
+//Remove signals in crash recovery
+#undef setjmp
+#undef longjmp
+#define setjump(buf) 0
+#define longjmp(buf, val) 0
+#endif
+
 #ifdef __APPLE__
 #include <sys/resource.h>
 #endif
@@ -335,6 +343,12 @@ static void uninstallExceptionOrSignalHandlers() {
   }
 }
 
+#elif defined(__wasm__)
+
+//wasm has no signals, so no op for crash recovery
+static void installExceptionOrSignalHandlers(bool NeedsPOSIXUtilitySignalHandling){}
+static void uninstallExceptionOrSignalHandlers(){}
+
 #else // !_WIN32
 
 // Generic POSIX implementation.
@@ -398,6 +412,7 @@ static void CrashRecoverySignalHandler(int Signal) {
 
 static void
 installExceptionOrSignalHandlers(bool NeedsPOSIXUtilitySignalHandling) {
+  #ifdef __wasm__
   // Setup the signal handler.
   struct sigaction Handler;
   Handler.sa_handler = CrashRecoverySignalHandler;
@@ -414,12 +429,16 @@ installExceptionOrSignalHandlers(bool NeedsPOSIXUtilitySignalHandling) {
       sigaction(Signals[i], &Handler, &PrevActions[i]);
     }
   }
+  #endif
 }
 
 static void uninstallExceptionOrSignalHandlers() {
+  #ifdef __wasm__
+
   // Restore the previous signal handlers.
   for (unsigned i = 0; i != NumSignals; ++i)
     sigaction(Signals[i], &PrevActions[i], nullptr);
+  #endif
 }
 
 #endif // !_WIN32
@@ -430,12 +449,13 @@ bool CrashRecoveryContext::RunSafely(function_ref<void()> Fn) {
     assert(!Impl && "Crash recovery context already initialized!");
     CrashRecoveryContextImpl *CRCI = new CrashRecoveryContextImpl(this);
     Impl = CRCI;
-
+#if !defined(__wasm__)
     CRCI->ValidJumpBuffer = true;
     if (setjmp(CRCI->JumpBuffer) != 0) {
       return false;
     }
-  }
+#endif
+ }
 
   Fn();
   return true;
@@ -483,6 +503,8 @@ bool CrashRecoveryContext::throwIfCrash(int RetCode) {
     return false;
 #if defined(_WIN32)
   ::RaiseException(RetCode, 0, 0, NULL);
+#elif defined(__wasm__)
+  llvm::sys::unregisterHandlers();
 #else
   llvm::sys::unregisterHandlers();
   raise(RetCode - 128);
